@@ -87,8 +87,17 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
 
       console.log("Categories found:", categories.length);
 
+      // Deduplicate categories by normalized name before flattening
+      const seenCategoryNames = new Set<string>();
+      const uniqueCategories = categories.filter((cat: any) => {
+        const catName = String(cat?.name || cat?.category || "").trim().toLowerCase();
+        if (!catName || seenCategoryNames.has(catName)) return false;
+        seenCategoryNames.add(catName);
+        return true;
+      });
+
       // Prioritize Sonu Steel Products first
-      const sortedCategories = [...categories].sort((a: any, b: any) => {
+      const sortedCategories = [...uniqueCategories].sort((a: any, b: any) => {
         const nameA = (a.name || a.category || "").toLowerCase();
         const nameB = (b.name || b.category || "").toLowerCase();
         const aIsSonu = nameA.includes("sonu") ? 1 : 0;
@@ -96,13 +105,26 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
         return bIsSonu - aIsSonu;
       });
 
+      const seenProductIds = new Set<string>();
+      const seenProductSignatures = new Set<string>();
+
       sortedCategories.forEach((category: any) => {
         const catProducts: Product[] = [];
         category.subcategories?.forEach((sub: any) => {
           // Try 'products', 'images', and 'services'
           const items = sub.products || sub.images || sub.services || [];
           items.forEach((img: any, index: number) => {
+            const resolvedId = String(img.prod_id || img.id || `${category.name || category.category}-${sub.name}-${index}`);
             const imageUrl = fixImageUrl(img.image);
+            const rawTitle = img.title || img.name || "Untitled Product";
+            const resolvedTitle = getMiltonOfficialTitle(imageUrl, rawTitle);
+            const signature = `${(category.name || category.category || "").toLowerCase()}::${imageUrl.toLowerCase()}::${resolvedTitle.toLowerCase()}`;
+
+            if (seenProductIds.has(resolvedId) || (imageUrl && seenProductSignatures.has(signature))) {
+              return;
+            }
+            seenProductIds.add(resolvedId);
+            if (imageUrl) seenProductSignatures.add(signature);
             const actualPrice = parseFloat(img.actualPrice !== undefined ? img.actualPrice : (img.actual_price !== undefined ? img.actual_price : (img.price || 0))) || 0;
             const strikePrice = parseFloat(img.strikePrice !== undefined ? img.strikePrice : (img.strike_price !== undefined ? img.strike_price : (img["act-price"] || actualPrice))) || actualPrice;
             const categoryDiscountPercentage = parseFloat(img.categoryDiscountPercentage || img.category_discount_percentage || img.discount_percentage || 0);
@@ -124,8 +146,6 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
             const currentDifference = Math.max(0, strikePrice - finalPrice);
             const isOnSale = hasCategoryDiscount || strikePrice > finalPrice;
 
-            const rawTitle = img.title || img.name || "Untitled Product";
-            const resolvedTitle = getMiltonOfficialTitle(imageUrl, rawTitle);
             const rawDesc = img.description || "";
             const resolvedDesc =
               resolvedTitle !== rawTitle && rawDesc.includes(rawTitle)
@@ -133,7 +153,7 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
                 : rawDesc;
 
             catProducts.push({
-              id: img.id || `${category.name || category.category}-${sub.name}-${index}`,
+              id: img.id || resolvedId,
               title: resolvedTitle,
               name: resolvedTitle,
               description: resolvedDesc,

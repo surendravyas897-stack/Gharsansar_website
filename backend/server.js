@@ -276,7 +276,42 @@ const DEFAULT_CATALOG_CATEGORIES = [
 const readProductsCatalog = () => {
   const rawData = readJsonFile("products.json", []);
   if (!Array.isArray(rawData)) return [];
-  const merged = [...rawData];
+
+  const seenCats = new Set();
+  const merged = [];
+
+  for (const cat of rawData) {
+    if (!cat || typeof cat !== "object") continue;
+    const catKey = String(cat.name || "").trim().toLowerCase();
+    if (!catKey || seenCats.has(catKey)) continue;
+    seenCats.add(catKey);
+
+    const seenIds = new Set();
+    const seenImgTitle = new Set();
+    const cleanedSubs = Array.isArray(cat.subcategories)
+      ? cat.subcategories.map((sub) => {
+          if (!sub || typeof sub !== "object") return sub;
+          const itemKey = sub.images ? "images" : sub.products ? "products" : "services";
+          const items = Array.isArray(sub[itemKey]) ? sub[itemKey] : [];
+          const uniqueItems = items.filter((item) => {
+            if (!item || typeof item !== "object") return false;
+            const id = String(item.prod_id || item.id || "").trim();
+            if (id && seenIds.has(id)) return false;
+            const img = String(item.image || "").trim().toLowerCase();
+            const title = String(item.title || item.name || "").trim().toLowerCase();
+            const imgTitle = img ? `${img}::${title}` : "";
+            if (imgTitle && seenImgTitle.has(imgTitle)) return false;
+            if (id) seenIds.add(id);
+            if (imgTitle) seenImgTitle.add(imgTitle);
+            return true;
+          });
+          return { ...sub, [itemKey]: uniqueItems };
+        })
+      : [];
+
+    merged.push({ ...cat, subcategories: cleanedSubs });
+  }
+
   DEFAULT_CATALOG_CATEGORIES.forEach((defCat) => {
     const exists = merged.some(
       (c) => c && c.name && c.name.toLowerCase() === defCat.name.toLowerCase()

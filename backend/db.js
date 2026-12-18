@@ -6,7 +6,98 @@ const fs = require("fs");
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb+srv://samuelnikhilmddali123_db_user:B8WE55v2uAxsSQrX@cluster0.0uuwpyl.mongodb.net/gharsansar?retryWrites=true&w=majority";
 
 const atlasCache = {};
+const writeQueues = {};
 let dbInstance = null;
+
+function deduplicateCatalogCategories(docs) {
+  if (!Array.isArray(docs)) return [];
+  const seenCategories = new Set();
+  const dedupedCategories = [];
+
+  for (const cat of docs) {
+    if (!cat || typeof cat !== "object") continue;
+    const catKey = (cat.name || "").trim().toLowerCase();
+    if (!catKey || seenCategories.has(catKey)) continue;
+    seenCategories.add(catKey);
+
+    const seenItemIds = new Set();
+    const seenImageTitle = new Set();
+    const seenAquariumImages = new Set();
+
+    // First pass for Aquarium & Accessories: prefer canonical aquarium_* / non-new_* IDs
+    if (catKey === "aquarium & accessories" && Array.isArray(cat.subcategories)) {
+      for (const sub of cat.subcategories) {
+        const key = sub.images ? "images" : sub.products ? "products" : "services";
+        const items = Array.isArray(sub[key]) ? sub[key] : [];
+        for (const item of items) {
+          const itemId = String(item?.prod_id || item?.id || "");
+          const imgKey = String(item?.image || "").trim().toLowerCase();
+          if (imgKey && !itemId.startsWith("new_")) {
+            seenAquariumImages.add(imgKey);
+          }
+        }
+      }
+    }
+
+    const cleanedSubcategories = Array.isArray(cat.subcategories)
+      ? cat.subcategories.map((sub) => {
+          if (!sub || typeof sub !== "object") return sub;
+          const itemKey = sub.images ? "images" : sub.products ? "products" : "services";
+          const items = Array.isArray(sub[itemKey]) ? sub[itemKey] : [];
+          const uniqueItems = [];
+
+          for (const item of items) {
+            if (!item || typeof item !== "object") continue;
+            const itemId = String(item.prod_id || item.id || "").trim();
+            const imgKey = String(item.image || "").trim().toLowerCase();
+            const titleKey = String(item.title || item.name || "").trim().toLowerCase();
+
+            if (itemId && seenItemIds.has(itemId)) continue;
+            if (catKey === "aquarium & accessories" && itemId.startsWith("new_") && imgKey && seenAquariumImages.has(imgKey)) {
+              continue;
+            }
+            const imgTitleKey = imgKey ? `${imgKey}::${titleKey}` : "";
+            if (imgTitleKey && seenImageTitle.has(imgTitleKey)) continue;
+
+            if (itemId) seenItemIds.add(itemId);
+            if (imgTitleKey) seenImageTitle.add(imgTitleKey);
+            uniqueItems.push(item);
+          }
+
+          return {
+            ...sub,
+            [itemKey]: uniqueItems,
+          };
+        })
+      : [];
+
+    dedupedCategories.push({
+      ...cat,
+      subcategories: cleanedSubcategories,
+    });
+  }
+
+  return dedupedCategories;
+}
+
+function deduplicateCollectionDocs(colName, docs) {
+  if (!Array.isArray(docs)) return docs;
+  if (colName === "product_catalog") {
+    return deduplicateCatalogCategories(docs);
+  }
+  if (colName === "return_gifts") {
+    const seenIds = new Set();
+    return docs.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const id = String(item.id || "").trim();
+      if (!id) return true;
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    });
+  }
+  return docs;
+}
 
 const COLLECTION_MAP = {
   "users.json": "users",
@@ -129,7 +220,7 @@ async function initDatabase() {
     } else {
       const docs = await col.find({}).toArray();
       docs.forEach(d => delete d._id);
-      atlasCache[colName] = docs;
+      atlasCache[colName] = deduplicateCollectionDocs(colName, docs);
     }
   }
 
@@ -244,8 +335,9 @@ function readData(filePath, defaultData = []) {
       try {
         const fileData = JSON.parse(fs.readFileSync(candidate, "utf8"));
         if (fileData && (!Array.isArray(fileData) || fileData.length > 0)) {
-          atlasCache[colName] = fileData;
-          return fileData;
+          const cleaned = deduplicateCollectionDocs(colName, fileData);
+          atlasCache[colName] = cleaned;
+          return cleaned;
         }
       } catch (e) {}
     }
@@ -256,74 +348,77 @@ function readData(filePath, defaultData = []) {
 
 function writeData(filePath, data) {
   const colName = resolveCollectionName(filePath);
-  atlasCache[colName] = data;
+  const cleanedData = deduplicateCollectionDocs(colName, data);
+  atlasCache[colName] = cleanedData;
 
   if (!dbInstance) return;
 
-  // Persist asynchronously to MongoDB Atlas
+  // Serialize writes per collection to prevent concurrent deleteMany/insertMany interleaving duplicates
   const col = dbInstance.collection(colName);
-  (async () => {
-    try {
-      if (["homepage_layout", "flashsale", "analytics"].includes(colName)) {
-        await col.deleteMany({});
-        await col.insertOne({ ...data, _persistedAt: new Date().toISOString() });
-      } else if (colName === "reviews") {
-        await col.deleteMany({});
-        const entries = Object.entries(data).map(([productId, reviews]) => ({
-          productId,
-          reviews
-        }));
-        if (entries.length > 0) {
-          await col.insertMany(entries);
-        }
-      } else if (colName === "users" && Array.isArray(data)) {
-        for (const item of data) {
-          const doc = {
-            id: typeof item.id === "number" ? item.id : (parseInt(String(item.id).replace(/\D/g, "")) || 1),
-            email: (item.email || "").trim(),
-            password_hash: item.password_hash || item.password || "",
-            full_name: (item.full_name || item.name || "").trim(),
-            phone: (item.phone || "").replace(/\D/g, ""),
-            company_name: item.company_name || "",
-            gstin: item.gstin || "",
-            role: (item.role && item.role.toLowerCase() === "admin") ? "ADMIN" : "CUSTOMER",
-            is_active: item.is_active !== undefined ? Boolean(item.is_active) : true,
-            firebase_uid: item.firebase_uid || "",
-            photo_url: item.photo_url || item.profilePicture || "",
-            street_address: item.street_address || (item.addresses && item.addresses[0] ? (item.addresses[0].address || item.addresses[0].street_address || "") : ""),
-            city: item.city || (item.addresses && item.addresses[0] ? item.addresses[0].city || "" : ""),
-            state: item.state || (item.addresses && item.addresses[0] ? item.addresses[0].state || "" : ""),
-            pincode: item.pincode || (item.addresses && item.addresses[0] ? (item.addresses[0].zipCode || item.addresses[0].pincode || "") : ""),
-            created_at: item.created_at || (item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString()),
-            __v: item.__v !== undefined ? item.__v : 0,
-            createdAt: item.createdAt ? new Date(item.createdAt) : new Date(),
-            updatedAt: new Date()
-          };
-          if (item.addresses && Array.isArray(item.addresses)) {
-            doc.addresses = item.addresses;
+  const prevQueue = writeQueues[colName] || Promise.resolve();
+  writeQueues[colName] = prevQueue
+    .catch(() => {})
+    .then(async () => {
+      try {
+        if (["homepage_layout", "flashsale", "analytics"].includes(colName)) {
+          await col.deleteMany({});
+          await col.insertOne({ ...cleanedData, _persistedAt: new Date().toISOString() });
+        } else if (colName === "reviews") {
+          await col.deleteMany({});
+          const entries = Object.entries(cleanedData).map(([productId, reviews]) => ({
+            productId,
+            reviews
+          }));
+          if (entries.length > 0) {
+            await col.insertMany(entries);
           }
-          await col.updateOne(
-            { email: doc.email },
-            { $set: doc },
-            { upsert: true }
-          );
+        } else if (colName === "users" && Array.isArray(cleanedData)) {
+          for (const item of cleanedData) {
+            const doc = {
+              id: typeof item.id === "number" ? item.id : (parseInt(String(item.id).replace(/\D/g, "")) || 1),
+              email: (item.email || "").trim(),
+              password_hash: item.password_hash || item.password || "",
+              full_name: (item.full_name || item.name || "").trim(),
+              phone: (item.phone || "").replace(/\D/g, ""),
+              company_name: item.company_name || "",
+              gstin: item.gstin || "",
+              role: (item.role && item.role.toLowerCase() === "admin") ? "ADMIN" : "CUSTOMER",
+              is_active: item.is_active !== undefined ? Boolean(item.is_active) : true,
+              firebase_uid: item.firebase_uid || "",
+              photo_url: item.photo_url || item.profilePicture || "",
+              street_address: item.street_address || (item.addresses && item.addresses[0] ? (item.addresses[0].address || item.addresses[0].street_address || "") : ""),
+              city: item.city || (item.addresses && item.addresses[0] ? item.addresses[0].city || "" : ""),
+              state: item.state || (item.addresses && item.addresses[0] ? item.addresses[0].state || "" : ""),
+              pincode: item.pincode || (item.addresses && item.addresses[0] ? (item.addresses[0].zipCode || item.addresses[0].pincode || "") : ""),
+              created_at: item.created_at || (item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString()),
+              __v: item.__v !== undefined ? item.__v : 0,
+              createdAt: item.createdAt ? new Date(item.createdAt) : new Date(),
+              updatedAt: new Date()
+            };
+            if (item.addresses && Array.isArray(item.addresses)) {
+              doc.addresses = item.addresses;
+            }
+            await col.updateOne(
+              { email: doc.email },
+              { $set: doc },
+              { upsert: true }
+            );
+          }
+        } else if (Array.isArray(cleanedData)) {
+          await col.deleteMany({});
+          if (cleanedData.length > 0) {
+            const clean = cleanedData.map(item => {
+              const copy = { ...item };
+              delete copy._id;
+              return copy;
+            });
+            await col.insertMany(clean);
+          }
         }
-      } else if (Array.isArray(data)) {
-        await col.deleteMany({});
-        if (data.length > 0) {
-          // Remove internal _id if any
-          const clean = data.map(item => {
-            const copy = { ...item };
-            delete copy._id;
-            return copy;
-          });
-          await col.insertMany(clean);
-        }
+      } catch (err) {
+        console.error(`[MongoDB Atlas Error] Failed to persist '${colName}':`, err.message);
       }
-    } catch (err) {
-      console.error(`[MongoDB Atlas Error] Failed to persist '${colName}':`, err.message);
-    }
-  })();
+    });
 }
 
 function getDatabase() {

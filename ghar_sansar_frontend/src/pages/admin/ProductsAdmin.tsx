@@ -182,15 +182,22 @@ const ProductsAdmin: React.FC = () => {
 
       const categories = data.data || [];
 
-      // Store categories (always ensure Balaji Idols is available even before products are added or backend restarts)
-      const mappedCategories: Category[] = categories.map((cat: any) => ({
-        cat_id: cat.cat_id,
-        name: cat.name,
-        subcategories: (cat.subcategories || []).map((sub: any) => ({
-          sub_id: sub.sub_id,
-          name: sub.name,
-        })),
-      }));
+      // Store categories (deduplicated by name, always ensuring Balaji Idols is available)
+      const seenCatNames = new Set<string>();
+      const mappedCategories: Category[] = [];
+      categories.forEach((cat: any) => {
+        const key = String(cat?.name || "").trim().toLowerCase();
+        if (!key || seenCatNames.has(key)) return;
+        seenCatNames.add(key);
+        mappedCategories.push({
+          cat_id: cat.cat_id,
+          name: cat.name,
+          subcategories: (cat.subcategories || []).map((sub: any) => ({
+            sub_id: sub.sub_id,
+            name: sub.name,
+          })),
+        });
+      });
       if (!mappedCategories.some((c) => c.name.toLowerCase() === "balaji idols")) {
         mappedCategories.push({
           cat_id: "cat_balaji_idols",
@@ -200,12 +207,23 @@ const ProductsAdmin: React.FC = () => {
       }
       setCategoriesData(mappedCategories);
 
-      // Flatten all products with controlled two-price architecture
+      // Flatten all products with controlled two-price architecture (deduplicated by id/signature)
       const allProducts: Product[] = [];
+      const seenAdminIds = new Set<string>();
+      const seenAdminSigs = new Set<string>();
       categories.forEach((category: any) => {
         category.subcategories?.forEach((sub: any) => {
           const items = sub.products || sub.images || sub.services || [];
           items.forEach((p: any) => {
+            const prodId = String(p.prod_id || p.id || "");
+            const imgFixed = fixImageUrl(p.image);
+            const prodTitle = p.title || p.name || "Untitled Product";
+            const sig = `${(category.name || "").toLowerCase()}::${imgFixed.toLowerCase()}::${prodTitle.toLowerCase()}`;
+            if ((prodId && seenAdminIds.has(prodId)) || (imgFixed && seenAdminSigs.has(sig))) {
+              return;
+            }
+            if (prodId) seenAdminIds.add(prodId);
+            if (imgFixed) seenAdminSigs.add(sig);
             const rawActual = p.actualPrice !== undefined ? parseFloat(p.actualPrice) : (parseFloat(p.actual_price) || parseFloat(p.price) || 0);
             const rawStrike = p.strikePrice !== undefined ? parseFloat(p.strikePrice) : (parseFloat(p.strike_price) || parseFloat(p["act-price"]) || rawActual);
             const catDiscountPct = parseFloat(p.categoryDiscountPercentage || p.category_discount_percentage || p.discount_percentage || 0);
