@@ -66,7 +66,7 @@ export default function DiscountAdmin() {
 
   // Extract unique category names from catalog
   const availableCategories = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(["Balaji Idols"]);
     products.forEach((p) => {
       if (p.category && p.category.trim()) {
         set.add(p.category.trim());

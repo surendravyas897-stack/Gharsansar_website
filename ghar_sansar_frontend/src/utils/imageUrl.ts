@@ -10,6 +10,17 @@ export const fixImageUrl = (url?: string): string => {
     .replace(/^https(?!:\/\/)/, "https://")
     .replace(/\/products\/harshadeep(?:%20|\s)+pots\//i, "/products/harshdeep products/")
     .replace(/\/products\/harshdeep(?:%20|\s)+pots\//i, "/products/harshdeep products/")
+    .replace(
+      /\/products\/cello_prod\/(cello(?:%20|\s)+dazzle[^?#]*)/i,
+      (_match, filePart: string) => {
+        const sanitized = decodeURIComponent(filePart)
+          .toLowerCase()
+          .replace(/[^a-z0-9.]/g, "_")
+          .replace(/_+/g, "_")
+          .replace(/\.(png|jpe?g|avif)$/i, ".webp");
+        return `/products/cello_prod/${sanitized}`;
+      }
+    )
     .replace(/\s/g, "%20")
     .replace(/([^:]\/)\/+/g, "$1");
 

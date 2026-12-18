@@ -182,17 +182,23 @@ const ProductsAdmin: React.FC = () => {
 
       const categories = data.data || [];
 
-      // Store categories
-      setCategoriesData(
-        categories.map((cat: any) => ({
-          cat_id: cat.cat_id,
-          name: cat.name,
-          subcategories: (cat.subcategories || []).map((sub: any) => ({
-            sub_id: sub.sub_id,
-            name: sub.name,
-          })),
-        }))
-      );
+      // Store categories (always ensure Balaji Idols is available even before products are added or backend restarts)
+      const mappedCategories: Category[] = categories.map((cat: any) => ({
+        cat_id: cat.cat_id,
+        name: cat.name,
+        subcategories: (cat.subcategories || []).map((sub: any) => ({
+          sub_id: sub.sub_id,
+          name: sub.name,
+        })),
+      }));
+      if (!mappedCategories.some((c) => c.name.toLowerCase() === "balaji idols")) {
+        mappedCategories.push({
+          cat_id: "cat_balaji_idols",
+          name: "Balaji Idols",
+          subcategories: [{ sub_id: "sub_balaji_idols_deities", name: "Balaji Idols" }],
+        });
+      }
+      setCategoriesData(mappedCategories);
 
       // Flatten all products with controlled two-price architecture
       const allProducts: Product[] = [];
@@ -595,8 +601,16 @@ const ProductsAdmin: React.FC = () => {
   }, [products, searchTerm, categoryFilter, discountFilter, statusFilter, minPrice, maxPrice]);
 
   const uniqueCategories = useMemo(
-    () => ["All", ...Array.from(new Set(products.map((p) => p.category)))],
-    [products]
+    () => [
+      "All",
+      ...Array.from(
+        new Set([
+          ...categoriesData.map((c) => c.name),
+          ...products.map((p) => p.category),
+        ])
+      ),
+    ],
+    [categoriesData, products]
   );
 
   // Grouped products for catalog view
@@ -613,8 +627,22 @@ const ProductsAdmin: React.FC = () => {
       groups[p.category][p.subCategory].push(p);
     });
 
+    if (!searchTerm && discountFilter === "All" && statusFilter === "All" && !minPrice && !maxPrice) {
+      categoriesData.forEach((cat) => {
+        if (categoryFilter !== "All" && cat.name !== categoryFilter) return;
+        if (!groups[cat.name]) groups[cat.name] = {};
+        if (cat.subcategories.length === 0) {
+          if (!groups[cat.name]["General"]) groups[cat.name]["General"] = [];
+        } else {
+          cat.subcategories.forEach((sub) => {
+            if (!groups[cat.name][sub.name]) groups[cat.name][sub.name] = [];
+          });
+        }
+      });
+    }
+
     return groups;
-  }, [filteredProducts]);
+  }, [filteredProducts, categoriesData, categoryFilter, searchTerm, discountFilter, statusFilter, minPrice, maxPrice]);
 
   // Paginated table items
   const totalTablePages = Math.ceil(filteredProducts.length / TABLE_PAGE_SIZE) || 1;
@@ -1650,8 +1678,28 @@ const ProductsAdmin: React.FC = () => {
                                     exit={{ height: 0, opacity: 0 }}
                                     className="p-4"
                                   >
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                                      {paginatedProducts.map((p) => {
+                                    {paginatedProducts.length === 0 ? (
+                                      <div className="py-6 text-center text-xs text-gray-500">
+                                        No products in this category yet.{" "}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            resetForm();
+                                            setForm((prev) => ({
+                                              ...prev,
+                                              category: catName,
+                                              subCategory: subName,
+                                            }));
+                                            setShowForm(true);
+                                          }}
+                                          className="text-indigo-600 font-bold hover:underline"
+                                        >
+                                          + Add Product to {catName}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        {paginatedProducts.map((p) => {
                                         const strikeVal = p.strikePrice || p.strike_price || parseFloat(p.actual_price || p.price);
                                         const actualVal = p.actualPrice || parseFloat(p.price);
                                         const catDiscountPct = p.categoryDiscountPercentage || 0;
@@ -1775,7 +1823,8 @@ const ProductsAdmin: React.FC = () => {
                                           </div>
                                         );
                                       })}
-                                    </div>
+                                      </div>
+                                    )}
 
                                     {/* Pagination */}
                                     {totalPages > 1 && (

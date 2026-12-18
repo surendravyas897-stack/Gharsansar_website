@@ -546,6 +546,7 @@ export const NON_COOKWARE_CATEGORIES = new Set([
   "wall clocks",
   "water fountains",
   "god idols",
+  "balaji idols",
   "traditional rajasthan idols",
   "garlands",
   "wallpaper rolls",
@@ -567,6 +568,7 @@ export const NON_BOTTLE_CATEGORIES = new Set([
   "wall clocks",
   "water fountains",
   "god idols",
+  "balaji idols",
   "traditional rajasthan idols",
   "garlands",
   "wallpaper rolls",
@@ -639,9 +641,9 @@ const semanticIntentRules: {
     excludeCategories: Array.from(NON_BOTTLE_CATEGORIES)
   },
   {
-    regex: /^pooja$|^puja$|^idols?$|^gods?$|^mandir$|^diyas?$/i,
-    categoryBoost: ["god idols", "traditional rajasthan idols"],
-    keywords: ["pooja", "idol", "diya", "brass", "god", "rajasthan", "ganesha", "mandir"]
+    regex: /^pooja$|^puja$|^idols?$|^gods?$|^mandir$|^diyas?$|^balaji$/i,
+    categoryBoost: ["god idols", "balaji idols", "traditional rajasthan idols"],
+    keywords: ["pooja", "idol", "diya", "brass", "god", "balaji", "rajasthan", "ganesha", "mandir"]
   },
   {
     regex: /^gifts?$|^festive$|^presents?$|^return\s*gifts?$/i,
@@ -737,6 +739,8 @@ export const CORE_SEARCH_DICTIONARY = [
   "return gifts",
   "festive gifts",
   "god idols",
+  "balaji idols",
+  "balaji",
   "brass idols",
   "wooden flooring",
   "vinyl flooring",

@@ -164,23 +164,62 @@ app.use((req, res, next) => {
   next();
 });
 
+const PUBLIC_DIR = path.join(__dirname, "public");
+
+const sanitizeAssetFilename = (name) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9.]/g, "_")
+    .replace(/_+/g, "_");
+
+const resolvePublicAsset = (rawUrl, preferWebp = false) => {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  if (/^https?:\/\//i.test(rawUrl) || rawUrl.startsWith("data:")) return null;
+
+  let decoded = rawUrl.split("?")[0];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch (err) {
+    // Ignore malformed URI sequences and keep raw path
+  }
+
+  const normalized = decoded.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized) return null;
+
+  const dir = path.posix.dirname(normalized);
+  const base = path.posix.basename(normalized);
+  const sanitizedBase = sanitizeAssetFilename(base);
+  const sanitizedRel = dir === "." ? sanitizedBase : `${dir}/${sanitizedBase}`;
+  const webpRel = normalized.replace(/\.(png|jpe?g|avif)$/i, ".webp");
+  const sanitizedWebpRel = sanitizedRel.replace(/\.(png|jpe?g|avif)$/i, ".webp");
+
+  const candidates = preferWebp
+    ? [webpRel, sanitizedWebpRel, normalized, sanitizedRel]
+    : [normalized, webpRel, sanitizedRel, sanitizedWebpRel];
+
+  for (const rel of candidates) {
+    const abs = path.resolve(PUBLIC_DIR, rel);
+    if (abs.startsWith(PUBLIC_DIR) && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      return { absPath: abs, urlPath: `/${rel}` };
+    }
+  }
+  return null;
+};
+
 // Serve static images and files from public folder
 // Universal WebP fallback & rewrite middleware for all static assets:
 // 1. Enforces long-lived immutable cache headers: Cache-Control: public, max-age=31536000, immutable
-// 2. Transparently serves optimized WebP even if legacy .png/.jpg/.jpeg/.avif was requested
+// 2. Transparently serves optimized WebP or sanitized filenames when legacy URLs are requested
 app.use((req, res, next) => {
-  if (req.url && /\.(png|jpe?g|avif)$/i.test(req.url)) {
-    try {
-      const decoded = decodeURIComponent(req.url.split("?")[0]);
-      const webpRelative = decoded.replace(/\.(png|jpe?g|avif)$/i, ".webp").replace(/^\/+/, "");
-      const webpPath = path.join(__dirname, "public", webpRelative);
-      if (fs.existsSync(webpPath)) {
-        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  if (req.url && /\.(png|jpe?g|avif|webp)$/i.test(req.url.split("?")[0])) {
+    const isLegacyExt = /\.(png|jpe?g|avif)$/i.test(req.url.split("?")[0]);
+    const resolved = resolvePublicAsset(req.url, isLegacyExt);
+    if (resolved && (isLegacyExt || resolved.urlPath !== decodeURI(req.url.split("?")[0]))) {
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      if (resolved.absPath.endsWith(".webp")) {
         res.type("image/webp");
-        return res.sendFile(webpPath);
       }
-    } catch (err) {
-      // Ignore URI decode errors and fall through
+      return res.sendFile(resolved.absPath);
     }
   }
   next();
@@ -218,6 +257,35 @@ const readJsonFile = (filePath, defaultData = []) => {
 
 const writeJsonFile = (filePath, data) => {
   return writeData(filePath, data);
+};
+
+const DEFAULT_CATALOG_CATEGORIES = [
+  {
+    cat_id: "cat_balaji_idols",
+    name: "Balaji Idols",
+    subcategories: [
+      {
+        sub_id: "sub_balaji_idols_deities",
+        name: "Balaji Idols",
+        images: []
+      }
+    ]
+  }
+];
+
+const readProductsCatalog = () => {
+  const rawData = readJsonFile("products.json", []);
+  if (!Array.isArray(rawData)) return [];
+  const merged = [...rawData];
+  DEFAULT_CATALOG_CATEGORIES.forEach((defCat) => {
+    const exists = merged.some(
+      (c) => c && c.name && c.name.toLowerCase() === defCat.name.toLowerCase()
+    );
+    if (!exists) {
+      merged.push(defCat);
+    }
+  });
+  return merged;
 };
 
 // Stable price generator based on product title
@@ -440,7 +508,7 @@ app.get(["/api/products", "/products", "/api/api/products"], async (req, res) =>
       return res.json(cachedProductsResponse);
     }
 
-    const rawData = readJsonFile("products.json", []);
+    const rawData = readProductsCatalog();
     if (!rawData || rawData.length === 0) {
       return res.status(404).json({ error: "Product catalog not found" });
     }
@@ -1761,7 +1829,7 @@ const productUpload = multer({ storage: productStorage });
 // Admin: Get all products in categorized format (nested structure) with pricing & active discounts
 app.get("/api/storage/upload/products", async (req, res) => {
   try {
-    const rawData = readJsonFile("products.json", []);
+    const rawData = readProductsCatalog();
     if (!rawData || rawData.length === 0) {
       return res.json({ data: [] });
     }
@@ -1961,8 +2029,7 @@ app.post("/api/storage/upload", productUpload.single("image"), async (req, res) 
 
     const imagePath = req.file ? `/products/${req.file.filename}` : "/products/placeholder.jpg";
 
-    const productsPath = path.join(__dirname, "public", "products.json");
-    const rawData = readJsonFile(productsPath, []);
+    const rawData = readProductsCatalog();
 
     // Find or create category
     let category = rawData.find(c => {
@@ -2037,8 +2104,7 @@ app.patch("/api/storage/upload/products/status", express.json(), async (req, res
       return res.status(400).json({ error: "Product id and status are required" });
     }
 
-    const productsPath = path.join(__dirname, "public", "products.json");
-    const rawData = readJsonFile(productsPath, []);
+    const rawData = readProductsCatalog();
     let updated = false;
     let targetItem = null;
 
@@ -2145,8 +2211,7 @@ app.put("/api/storage/upload/products", productUpload.single("image"), async (re
     }
 
     const imagePath = req.file ? `/products/${req.file.filename}` : null;
-    const productsPath = path.join(__dirname, "public", "products.json");
-    const rawData = readJsonFile(productsPath, []);
+    const rawData = readProductsCatalog();
 
     let updated = false;
     let targetItem = null;
@@ -2255,8 +2320,7 @@ app.put("/api/storage/upload/products", productUpload.single("image"), async (re
 app.delete("/api/storage/uploads/products", async (req, res) => {
   try {
     const { id } = req.query;
-    const productsPath = path.join(__dirname, "public", "products.json");
-    const rawData = readJsonFile(productsPath, []);
+    const rawData = readProductsCatalog();
 
     let deleted = false;
 
@@ -3434,7 +3498,7 @@ app.delete("/api/banners", (req, res) => {
 const FLASHSALE_FILE = path.join(__dirname, "flashsale.json");
 
 const getFlattenedProducts = () => {
-  const rawData = readJsonFile("products.json", []);
+  const rawData = readProductsCatalog();
   let activeDiscounts = [];
   try {
     const rawDisc = readJsonFile("category_discounts.json", []);
@@ -3553,7 +3617,18 @@ app.post("/api/flashsale", (req, res) => {
 app.get(["/api/products/categories", "/api/api/products/categories", "/products/categories"], (req, res) => {
   try {
     const flatProds = getFlattenedProducts(req);
+    const catalog = readProductsCatalog();
     const categoriesMap = {};
+    catalog.forEach(c => {
+      const catName = c.name === "23_evening" ? "Luxury Home Decor" : c.name;
+      if (catName && !categoriesMap[catName]) {
+        categoriesMap[catName] = {
+          name: catName,
+          image: "",
+          count: 0
+        };
+      }
+    });
     flatProds.forEach(p => {
       if (!categoriesMap[p.category]) {
         categoriesMap[p.category] = {
@@ -3563,7 +3638,9 @@ app.get(["/api/products/categories", "/api/api/products/categories", "/products/
         };
       }
       categoriesMap[p.category].count += 1;
-      if (p.image && !categoriesMap[p.category].image.includes("placeholder") && p.image.startsWith("http")) {
+      if (!categoriesMap[p.category].image && p.image) {
+        categoriesMap[p.category].image = p.image;
+      } else if (p.image && !categoriesMap[p.category].image.includes("placeholder") && p.image.startsWith("http")) {
         categoriesMap[p.category].image = p.image;
       }
     });
@@ -3579,6 +3656,9 @@ app.get(["/api/products/categories", "/api/api/products/categories", "/products/
     }
     if (categoriesMap["God Idols"]) {
       categoriesMap["God Idols"].image = "/products/God Idols/Antique-Gold Saraswati with Veena.webp";
+    }
+    if (categoriesMap["Balaji Idols"] && !categoriesMap["Balaji Idols"].image) {
+      categoriesMap["Balaji Idols"].image = "/products/God Idols/Ornate Balaji Deity Statue on Pedestal.webp";
     }
     if (categoriesMap["Pen Stands"]) {
       categoriesMap["Pen Stands"].image = "/products/pen stand/Modern Black Desk Organizer with Gold Clock.webp";
@@ -3727,7 +3807,14 @@ app.get("/api/return_gifts", (req, res) => {
     const startIndex = (page - 1) * limit;
     const endIndex = page * limit;
     
-    const paginatedGifts = gifts.slice(startIndex, endIndex);
+    const paginatedGifts = gifts.slice(startIndex, endIndex).map((g) => {
+      const rawImage = g.image || (Array.isArray(g.images) ? g.images[0] : "");
+      const resolved = resolvePublicAsset(rawImage, false);
+      if (resolved && resolved.urlPath !== rawImage) {
+        return { ...g, image: resolved.urlPath };
+      }
+      return g;
+    });
 
     // Artificial delay to allow UI to show beautiful premium skeleton loaders (as requested)
     setTimeout(() => {
@@ -3773,7 +3860,7 @@ app.post("/api/return_gifts", (req, res) => {
 
 app.put("/api/return_gifts", (req, res) => {
   try {
-    const { id, title, price, description, stock } = req.body;
+    const { id, title, price, description, stock, image } = req.body;
     if (!id) return res.status(400).json({ error: "Product ID is required" });
     
     const gifts = readJsonFile(RETURN_GIFTS_FILE, []);
@@ -3791,6 +3878,7 @@ app.put("/api/return_gifts", (req, res) => {
     }
     if (description !== undefined) gifts[giftIndex].description = description;
     if (stock !== undefined) gifts[giftIndex].stock = Number(stock);
+    if (image !== undefined) gifts[giftIndex].image = image;
     
     writeJsonFile(RETURN_GIFTS_FILE, gifts);
     res.json({ success: true, message: "Return gift updated successfully" });

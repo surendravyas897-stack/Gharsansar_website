@@ -7425,5 +7425,16 @@
         ]
       }
     ]
+  },
+  {
+    "cat_id": "cat_balaji_idols",
+    "name": "Balaji Idols",
+    "subcategories": [
+      {
+        "sub_id": "sub_balaji_idols_deities",
+        "name": "Balaji Idols",
+        "images": []
+      }
+    ]
   }
 ]

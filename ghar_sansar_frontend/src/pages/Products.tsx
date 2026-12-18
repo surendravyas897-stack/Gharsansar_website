@@ -47,6 +47,7 @@ export const allCollectionOptions = [
   { key: "Wall Clocks", label: "Wall Clocks" },
   { key: "Traditional Rajasthan Idols", label: "Traditional Rajasthan Idols" },
   { key: "God Idols", label: "Lord & God Idols" },
+  { key: "Balaji Idols", label: "Balaji Idols" },
   { key: "Pen Stands", label: "Pen Stands & Desk Organizers" },
   { key: "Garden Tools & Compost", label: "Garden Tools & Compost" },
   { key: "Handicrafts & Gifts", label: "Handicrafts & Gifts" },
@@ -298,6 +299,7 @@ const ProductsPage: React.FC = () => {
         (catLower.includes("harsh") && pCat.includes("harsh")) ||
         (catLower.includes("milton") && pCat.includes("milton")) ||
         ((catLower === "god idols" || catLower.includes("lord") || catLower === "god idol") && (pCat === "god idols" || pCat.includes("god idol"))) ||
+        ((catLower === "balaji idols" || catLower === "balaji idol") && (pCat === "balaji idols" || pCat.includes("balaji idol"))) ||
         ((catLower === "pen stands" || catLower.includes("pen stand") || catLower === "pen stand") && (pCat === "pen stands" || pCat.includes("pen stand")))
       );
     });
@@ -317,6 +319,7 @@ const ProductsPage: React.FC = () => {
           (cKeyLower.includes("harsh") && pCat.includes("harsh")) ||
           (cKeyLower.includes("milton") && pCat.includes("milton")) ||
           ((cKeyLower === "god idols" || cKeyLower.includes("lord") || cKeyLower === "god idol") && (pCat === "god idols" || pCat.includes("god idol"))) ||
+          ((cKeyLower === "balaji idols" || cKeyLower === "balaji idol") && (pCat === "balaji idols" || pCat.includes("balaji idol"))) ||
           ((cKeyLower === "pen stands" || cKeyLower.includes("pen stand") || cKeyLower === "pen stand") && (pCat === "pen stands" || pCat.includes("pen stand")));
         if (matches) {
           counts[c.key] = (counts[c.key] || 0) + 1;
@@ -468,6 +471,7 @@ const ProductsPage: React.FC = () => {
           (catLower.includes("harsh") && pCat.includes("harsh")) ||
           (catLower.includes("milton") && pCat.includes("milton")) ||
           ((catLower === "god idols" || catLower.includes("lord") || catLower === "god idol") && (pCat === "god idols" || pCat.includes("god idol"))) ||
+          ((catLower === "balaji idols" || catLower === "balaji idol") && (pCat === "balaji idols" || pCat.includes("balaji idol"))) ||
           ((catLower === "pen stands" || catLower.includes("pen stand") || catLower === "pen stand") && (pCat === "pen stands" || pCat.includes("pen stand")));
         if (!matchesCategory) return false;
       }
@@ -543,6 +547,7 @@ const ProductsPage: React.FC = () => {
             (optLower.includes("harsh") && cat.includes("harsh")) ||
             (optLower.includes("milton") && cat.includes("milton")) ||
             ((optLower === "god idols" || optLower.includes("lord")) && (cat === "god idols" || cat.includes("god idol"))) ||
+            ((optLower === "balaji idols" || optLower === "balaji idol") && (cat === "balaji idols" || cat.includes("balaji idol"))) ||
             ((optLower === "pen stands" || optLower.includes("pen")) && (cat === "pen stands" || cat.includes("pen stand")))
           ) {
             return opt;

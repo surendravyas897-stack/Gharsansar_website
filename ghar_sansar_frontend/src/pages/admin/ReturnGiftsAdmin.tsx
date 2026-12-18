@@ -1,6 +1,71 @@
 import React, { useState, useEffect } from "react";
 import { Save, Edit3, X, Trash2, Plus } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { fixImageUrl } from "../../utils/imageUrl";
+import { BACKEND_STATIC_URL } from "../../utils/apiConfig";
+
+const FALLBACK_GIFT_IMAGE =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='12' fill='%23f3f4f6'/%3E%3Cpath d='M35 55h50v35H35z' fill='none' stroke='%239ca3af' stroke-width='3'/%3E%3Cpath d='M30 43h60v12H30z' fill='none' stroke='%239ca3af' stroke-width='3'/%3E%3Cpath d='M60 43v47' stroke='%239ca3af' stroke-width='3'/%3E%3C/svg%3E";
+
+const sanitizeProductFilename = (url: string): string => {
+  const clean = url.split("?")[0];
+  const lastSlash = clean.lastIndexOf("/");
+  if (lastSlash === -1) return url;
+  const dir = clean.slice(0, lastSlash + 1);
+  const file = decodeURIComponent(clean.slice(lastSlash + 1))
+    .toLowerCase()
+    .replace(/[^a-z0-9.]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/\.(png|jpe?g|avif)$/i, ".webp");
+  return `${dir}${file}`;
+};
+
+const resolveGiftImageSrc = (rawValue?: string | null): string => {
+  if (!rawValue || typeof rawValue !== "string") return FALLBACK_GIFT_IMAGE;
+  let normalized = rawValue.trim().replace(/\\/g, "/");
+  if (!normalized) return FALLBACK_GIFT_IMAGE;
+
+  if (!/^(https?:\/\/|data:|blob:|\/\/)/i.test(normalized) && !normalized.startsWith("/")) {
+    normalized = `/${normalized}`;
+  }
+
+  // Remap legacy unsanitized Cello Dazzle filenames to actual .webp assets
+  if (/\/products\/cello_prod\/cello(?:%20|\s)+dazzle/i.test(normalized)) {
+    normalized = sanitizeProductFilename(normalized);
+  }
+
+  return fixImageUrl(normalized) || FALLBACK_GIFT_IMAGE;
+};
+
+const handleGiftImageError = (e: React.SyntheticEvent<HTMLImageElement>) => {
+  const target = e.currentTarget;
+  const step = Number(target.dataset.fallbackStep || "0");
+  const currentSrc = target.getAttribute("src") || "";
+
+  if (step === 0 && currentSrc.startsWith("/products/")) {
+    const sanitized = sanitizeProductFilename(currentSrc);
+    if (sanitized !== currentSrc) {
+      target.dataset.fallbackStep = "1";
+      target.src = sanitized;
+      return;
+    }
+  }
+
+  if (step <= 1 && BACKEND_STATIC_URL && currentSrc.startsWith("/")) {
+    target.dataset.fallbackStep = "2";
+    target.src = `${BACKEND_STATIC_URL}${currentSrc}`;
+    return;
+  }
+
+  if (step <= 2 && currentSrc.startsWith("/") && /\.(png|jpe?g|avif)$/i.test(currentSrc)) {
+    target.dataset.fallbackStep = "3";
+    target.src = currentSrc.replace(/\.(png|jpe?g|avif)$/i, ".webp");
+    return;
+  }
+
+  target.onerror = null;
+  target.src = FALLBACK_GIFT_IMAGE;
+};
 
 const ReturnGiftsAdmin: React.FC = () => {
   const API_BASE = import.meta.env.VITE_AWS_API_URL || "/api";
@@ -89,11 +154,11 @@ const ReturnGiftsAdmin: React.FC = () => {
   const handleEdit = (gift: any) => {
     setEditingReturnGift(gift);
     setForm({
-      title: gift.title,
+      title: gift.title || gift.name || "",
       price: gift.price?.toString() || "",
-      description: gift.description,
+      description: gift.description || "",
       stock: gift.stock?.toString() || "50",
-      image: gift.image || "",
+      image: gift.image || (Array.isArray(gift.images) ? gift.images[0] : "") || "",
     });
   };
 
@@ -138,8 +203,8 @@ const ReturnGiftsAdmin: React.FC = () => {
   };
 
   const filteredGifts = returnGifts.filter(gift => 
-    gift.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    gift.description.toLowerCase().includes(searchTerm.toLowerCase())
+    (gift.title || gift.name || "").toLowerCase().includes(searchTerm.toLowerCase()) || 
+    (gift.description || "").toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const itemsPerPage = 10;
@@ -199,14 +264,10 @@ const ReturnGiftsAdmin: React.FC = () => {
                     <tr key={gift.id} className="hover:bg-gray-50/50 transition">
                       <td className="px-6 py-4">
                         <img 
-                          src={gift.image} 
-                          alt={gift.title} 
+                          src={resolveGiftImageSrc(gift.image || (Array.isArray(gift.images) ? gift.images[0] : ""))} 
+                          alt={gift.title || gift.name || "Return gift"} 
                           className="w-16 h-16 object-contain mix-blend-multiply bg-gray-50 rounded p-1" 
-                          onError={(e) => {
-                            const target = e.target as HTMLImageElement;
-                            target.onerror = null;
-                            target.src = 'https://images.unsplash.com/photo-1603048297172-c92544798d5e?q=80&w=800&auto=format&fit=crop';
-                          }}
+                          onError={handleGiftImageError}
                         />
                       </td>
                       <td className="px-6 py-4">
@@ -322,13 +383,23 @@ const ReturnGiftsAdmin: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Image URL</label>
-                  <input
-                    type="url"
-                    value={form.image}
-                    onChange={(e) => setForm({ ...form, image: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
-                    placeholder="https://example.com/image.jpg"
-                  />
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      value={form.image}
+                      onChange={(e) => setForm({ ...form, image: e.target.value })}
+                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                      placeholder="/return gifts/premium-gift-1.png or https://example.com/image.jpg"
+                    />
+                    {form.image && (
+                      <img
+                        src={resolveGiftImageSrc(form.image)}
+                        alt="Preview"
+                        className="w-12 h-12 object-contain bg-gray-50 rounded border border-gray-200 p-1 shrink-0"
+                        onError={handleGiftImageError}
+                      />
+                    )}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -405,13 +476,23 @@ const ReturnGiftsAdmin: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Image URL</label>
-                  <input
-                    type="url"
-                    value={form.image}
-                    onChange={(e) => setForm({ ...form, image: e.target.value })}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
-                    placeholder="https://example.com/image.jpg"
-                  />
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      value={form.image}
+                      onChange={(e) => setForm({ ...form, image: e.target.value })}
+                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                      placeholder="/return gifts/premium-gift-1.png or https://example.com/image.jpg"
+                    />
+                    {form.image && (
+                      <img
+                        src={resolveGiftImageSrc(form.image)}
+                        alt="Preview"
+                        className="w-12 h-12 object-contain bg-gray-50 rounded border border-gray-200 p-1 shrink-0"
+                        onError={handleGiftImageError}
+                      />
+                    )}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
