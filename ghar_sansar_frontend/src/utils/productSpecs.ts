@@ -12,11 +12,21 @@ export interface ProductSpecItem {
   value: string;
 }
 
+export interface ProductSizeVariant {
+  label: string;
+  measurement?: string;
+  capacityLtr?: string;
+  strikePrice: number;
+  actualPrice: number;
+}
+
 export interface ProductSizeOption {
   label: string;
   measurement: string;
   capacityLtr?: string;
   mrp?: number;
+  customActualPrice?: number;
+  fromAdminVariants?: boolean;
   siblingProductId?: string;
   siblingPrice?: number;
   isCurrent?: boolean;
@@ -351,6 +361,52 @@ export function getProductSizeOptions(product: Product, allProducts: Product[] =
   const isMilton =
     /\bmilton\b/i.test(category) || /\bmilton\b/i.test(title) || /\bmilton\b/i.test(product.image || "");
 
+  // 0. Prioritize Admin-configured size variants stored directly on the product
+  if (Array.isArray(product.sizeVariants) && product.sizeVariants.length > 0) {
+    const validVariants = product.sizeVariants.filter(
+      (sv) => sv && String(sv.label || "").trim() && Number(sv.actualPrice) > 0
+    );
+    if (validVariants.length > 0) {
+      const currentMeas = extractMeasurements(title, cleanText(product.description), category);
+      const currentMlMatch = currentMeas.capacity?.match(/(\d+(?:\.\d+)?)\s*(ml|l)\b/i);
+      const currentMl = currentMlMatch
+        ? parseFloat(currentMlMatch[1]) * (currentMlMatch[2].toLowerCase() === "l" ? 1000 : 1)
+        : undefined;
+
+      const mapped: ProductSizeOption[] = validVariants.map((sv) => {
+        const label = String(sv.label).trim();
+        const measurement = sv.measurement ? String(sv.measurement).trim() : "";
+        const mlMatch = (sv.capacityLtr || label).match(/(\d+(?:\.\d+)?)\s*(ml|l)\b/i);
+        const svMl = mlMatch
+          ? parseFloat(mlMatch[1]) * (mlMatch[2].toLowerCase() === "l" ? 1000 : 1)
+          : undefined;
+        const matchesTitleMl = currentMl !== undefined && svMl !== undefined && svMl === currentMl;
+        const escLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const matchesTitleLabel =
+          currentMl === undefined &&
+          new RegExp(`\\b${escLabel}\\b`, "i").test(title);
+        return {
+          label,
+          measurement,
+          capacityLtr: sv.capacityLtr
+            ? String(sv.capacityLtr).trim()
+            : svMl !== undefined
+            ? `${svMl} ml`
+            : undefined,
+          mrp: Number(sv.strikePrice) > 0 ? Number(sv.strikePrice) : Number(sv.actualPrice),
+          customActualPrice: Number(sv.actualPrice),
+          fromAdminVariants: true,
+          isCurrent: matchesTitleMl || matchesTitleLabel,
+        };
+      });
+
+      if (!mapped.some((m) => m.isCurrent)) {
+        mapped[0].isCurrent = true;
+      }
+      return mapped;
+    }
+  }
+
   // 1. Catalog sibling products with distinct measurements
   const targetKey = getBaseProductKey(product);
   const currentId = String(product.id || (product as any)._id || "");
@@ -573,10 +629,19 @@ export function getProductSpecifications(
   }
 
   // Use selected variant measurements when user switched sizes; otherwise preserve image/title measurements first
+  const variantDimFromLabel =
+    selectedVariant &&
+    !selectedVariant.measurement &&
+    /(?:cm|mm|inch|"|×|\dx\d)/i.test(selectedVariant.label)
+      ? selectedVariant.label
+      : undefined;
   const resolvedDimensions =
-    (selectedVariant && !selectedVariant.isCurrent && selectedVariant.measurement ? selectedVariant.measurement : undefined) ||
+    (selectedVariant && !selectedVariant.isCurrent && (selectedVariant.measurement || variantDimFromLabel)
+      ? selectedVariant.measurement || variantDimFromLabel
+      : undefined) ||
     meas.dimensions ||
-    (selectedVariant?.measurement || undefined) ||
+    selectedVariant?.measurement ||
+    variantDimFromLabel ||
     pdfSpec?.dimensionsText;
   const resolvedCapacity =
     (selectedVariant && !selectedVariant.isCurrent ? selectedVariant.capacityLtr : undefined) ||
@@ -658,5 +723,133 @@ export function getProductSpecifications(
   return {
     highlights,
     rows: dedupedRows,
+  };
+}
+
+export interface ResolvedVariantPricing {
+  actualPrice: number;
+  strikePrice: number;
+  categoryDiscount: number;
+  categoryDiscountAmount: number;
+  discountedPrice: number;
+  finalPrice: number;
+  currentDifference: number;
+  discountPct: number;
+  displayDiscountBadge: string | null;
+}
+
+/**
+ * Returns the initial/default size option from admin sizeVariants or PDF specs.
+ */
+export function getDefaultProductSizeOption(product: Product): ProductSizeOption | null {
+  const options = getProductSizeOptions(product);
+  if (options.length === 0) return null;
+  if (options.length === 1 && !options[0].fromAdminVariants) return null;
+  return options.find((o) => o.isCurrent) || options[0] || null;
+}
+
+/**
+ * Resolves effective display & checkout pricing for a product + selected size option.
+ * Prioritizes Admin-configured sizeVariants prices, then variant MRP (preserving
+ * base discount rate & category promo), or catalog sibling pricing.
+ */
+export function resolveVariantPricing(
+  product: Product,
+  sizeOption?: ProductSizeOption | null
+): ResolvedVariantPricing {
+  const baseActualPrice = Number(
+    product.actualPrice !== undefined
+      ? product.actualPrice
+      : product.price !== undefined
+      ? product.price
+      : product.sellingPrice || 0
+  ) || 0;
+
+  const baseStrikePrice = Number(
+    product.strikePrice !== undefined
+      ? product.strikePrice
+      : (product as any)["act-price"] !== undefined
+      ? (product as any)["act-price"]
+      : (product as any)["actPrice"] !== undefined
+      ? (product as any)["actPrice"]
+      : baseActualPrice
+  ) || baseActualPrice;
+
+  const categoryDiscount = Number(
+    product.categoryDiscountPercentage !== undefined
+      ? product.categoryDiscountPercentage
+      : product.discountPercentage || 0
+  );
+  const hasCategoryDiscount = categoryDiscount > 0;
+
+  let effectiveActualPrice = baseActualPrice;
+  let effectiveStrikePrice = baseStrikePrice;
+  let hasSizeOverride = false;
+
+  if (sizeOption?.customActualPrice && sizeOption.customActualPrice > 0) {
+    effectiveActualPrice = sizeOption.customActualPrice;
+    effectiveStrikePrice =
+      sizeOption.mrp && sizeOption.mrp > 0 ? sizeOption.mrp : effectiveActualPrice;
+    hasSizeOverride = true;
+  } else if (sizeOption?.mrp && sizeOption.mrp > 0) {
+    effectiveStrikePrice = sizeOption.mrp;
+    effectiveActualPrice =
+      baseStrikePrice > baseActualPrice && baseStrikePrice > 0
+        ? Math.round(effectiveStrikePrice * (baseActualPrice / baseStrikePrice))
+        : effectiveStrikePrice;
+    hasSizeOverride = true;
+  } else if (
+    sizeOption?.siblingPrice &&
+    sizeOption.siblingPrice > 0 &&
+    !sizeOption.isCurrent
+  ) {
+    const ratio = baseActualPrice > 0 ? sizeOption.siblingPrice / baseActualPrice : 1;
+    effectiveActualPrice = Math.round(sizeOption.siblingPrice);
+    effectiveStrikePrice =
+      baseStrikePrice > baseActualPrice
+        ? Math.round(baseStrikePrice * ratio)
+        : effectiveActualPrice;
+    hasSizeOverride = true;
+  }
+
+  const categoryDiscountAmount =
+    effectiveStrikePrice > 0 && hasCategoryDiscount
+      ? Math.round(effectiveStrikePrice * (categoryDiscount / 100))
+      : 0;
+
+  const discountedPrice = Number(
+    !hasSizeOverride && product.discountedPrice !== undefined
+      ? product.discountedPrice
+      : hasCategoryDiscount
+      ? Math.round((effectiveActualPrice - effectiveActualPrice * (categoryDiscount / 100)) * 100) / 100
+      : effectiveActualPrice
+  );
+
+  const finalPrice = Number(
+    !hasSizeOverride && product.finalPrice !== undefined
+      ? product.finalPrice
+      : hasCategoryDiscount
+      ? discountedPrice
+      : effectiveActualPrice
+  );
+
+  const currentDifference = Math.max(0, effectiveStrikePrice - finalPrice);
+  const discountPct =
+    categoryDiscount > 0
+      ? categoryDiscount
+      : effectiveStrikePrice > effectiveActualPrice
+      ? Math.round(((effectiveStrikePrice - effectiveActualPrice) / effectiveStrikePrice) * 100)
+      : 0;
+
+  return {
+    actualPrice: effectiveActualPrice,
+    strikePrice: effectiveStrikePrice,
+    categoryDiscount,
+    categoryDiscountAmount,
+    discountedPrice,
+    finalPrice,
+    currentDifference,
+    discountPct,
+    displayDiscountBadge: discountPct > 0 ? `${discountPct}% OFF` : null,
   };
 }

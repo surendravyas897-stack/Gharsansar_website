@@ -17,9 +17,16 @@ import {
   LayoutGrid, 
   AlertCircle, 
   SlidersHorizontal,
-  RotateCcw
+  RotateCcw,
+  Ruler
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useProducts } from "../../context/ProductContext";
+import {
+  getProductSizeOptions,
+  resolveVariantPricing,
+  type ProductSizeVariant,
+} from "../../utils/productSpecs";
 
 // Controlled Two-Price Product type (Section 1, 12, 13)
 interface Product {
@@ -43,6 +50,7 @@ interface Product {
   features?: string[];
   stock?: number;
   status?: "active" | "out_of_stock" | "coming_soon";
+  sizeVariants?: ProductSizeVariant[];
 }
 
 // Category type
@@ -77,6 +85,7 @@ const ProductsAdmin: React.FC = () => {
   const API_BASE =
     import.meta.env.VITE_AWS_API_URL ||
     "/api";
+  const { refreshProducts } = useProducts();
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categoriesData, setCategoriesData] = useState<Category[]>([]);
@@ -136,6 +145,15 @@ const ProductsAdmin: React.FC = () => {
     stock: "50",
     status: "active" as "active" | "out_of_stock" | "coming_soon",
   });
+  const [sizeVariants, setSizeVariants] = useState<
+    Array<{
+      label: string;
+      measurement: string;
+      capacityLtr: string;
+      strikePrice: string;
+      actualPrice: string;
+    }>
+  >([]);
 
   // Fetch active category discounts
   const fetchCategoryDiscounts = async () => {
@@ -216,6 +234,7 @@ const ProductsAdmin: React.FC = () => {
               subCategory: sub.name,
               stock: p.stock !== undefined ? p.stock : 50,
               status: p.status || (p.stock !== undefined && Number(p.stock) <= 0 ? "out_of_stock" : "active"),
+              sizeVariants: Array.isArray(p.sizeVariants) ? p.sizeVariants : undefined,
             });
           });
         });
@@ -309,6 +328,35 @@ const ProductsAdmin: React.FC = () => {
     // Default strike price to actual price if not provided
     const finalStrikePriceToSave = formStrikePrice > 0 ? formStrikePrice : formActualPrice;
 
+    // Sanitize custom / catalog size variants
+    const cleanedSizeVariants: ProductSizeVariant[] = [];
+    for (const row of sizeVariants) {
+      const lbl = row.label.trim();
+      const ap = parseFloat(row.actualPrice) || 0;
+      const spRaw = parseFloat(row.strikePrice) || 0;
+      const sp = spRaw > 0 ? spRaw : ap;
+      if (!lbl && !row.actualPrice && !row.strikePrice) continue;
+      if (!lbl) {
+        alert("Each size variant must have a Size Label (e.g., 500 ml, 750 ml, 16 cm).");
+        return;
+      }
+      if (ap <= 0) {
+        alert(`Please enter a valid Actual Price (> ₹0) for size "${lbl}".`);
+        return;
+      }
+      if (sp > 0 && ap > sp) {
+        alert(`For size "${lbl}", Actual Price (₹${ap}) cannot exceed Strike Price (₹${sp}).`);
+        return;
+      }
+      cleanedSizeVariants.push({
+        label: lbl,
+        measurement: row.measurement.trim() || undefined,
+        capacityLtr: row.capacityLtr.trim() || undefined,
+        strikePrice: Math.round(sp),
+        actualPrice: Math.round(ap),
+      });
+    }
+
     try {
       let res: Response;
 
@@ -324,6 +372,7 @@ const ProductsAdmin: React.FC = () => {
         params.append("subcategory_name", form.subCategory);
         params.append("stock", form.stock);
         params.append("status", form.status);
+        params.append("size_variants", JSON.stringify(cleanedSizeVariants));
 
         res = await fetch(`${API_BASE}/storage/upload/products`, {
           method: "PUT",
@@ -343,6 +392,9 @@ const ProductsAdmin: React.FC = () => {
         formData.append("description", form.description);
         formData.append("stock", form.stock);
         formData.append("status", form.status);
+        if (cleanedSizeVariants.length > 0) {
+          formData.append("size_variants", JSON.stringify(cleanedSizeVariants));
+        }
         if (form.image instanceof File) {
           formData.append("image", form.image);
         }
@@ -359,6 +411,7 @@ const ProductsAdmin: React.FC = () => {
       }
 
       await fetchCategoriesAndProducts();
+      await refreshProducts();
       alert(editingId ? "✅ Product updated successfully!" : "✅ Product created successfully!");
       resetForm();
     } catch (err: any) {
@@ -387,6 +440,37 @@ const ProductsAdmin: React.FC = () => {
       stock: p.stock !== undefined ? p.stock.toString() : "50",
       status: p.status || (p.stock !== undefined && p.stock <= 0 ? "out_of_stock" : "active"),
     });
+
+    if (Array.isArray(p.sizeVariants) && p.sizeVariants.length > 0) {
+      setSizeVariants(
+        p.sizeVariants.map((sv) => ({
+          label: sv.label || "",
+          measurement: sv.measurement || "",
+          capacityLtr: sv.capacityLtr || "",
+          strikePrice: String(sv.strikePrice || sv.actualPrice || ""),
+          actualPrice: String(sv.actualPrice || ""),
+        }))
+      );
+    } else {
+      const detectedOptions = getProductSizeOptions(p as any);
+      if (detectedOptions.length > 0) {
+        setSizeVariants(
+          detectedOptions.map((opt) => {
+            const vp = resolveVariantPricing(p as any, opt);
+            return {
+              label: opt.label,
+              measurement: opt.measurement || "",
+              capacityLtr: opt.capacityLtr || "",
+              strikePrice: String(vp.strikePrice || ""),
+              actualPrice: String(vp.actualPrice || ""),
+            };
+          })
+        );
+      } else {
+        setSizeVariants([]);
+      }
+    }
+
     setPreview(null);
     setExistingImageUrl(fixImageUrl(p.image));
     setEditingId(id);
@@ -443,6 +527,7 @@ const ProductsAdmin: React.FC = () => {
 
       alert("🗑️ Product deleted successfully!");
       await fetchCategoriesAndProducts();
+      await refreshProducts();
     } catch (err) {
       console.error("❌ Error deleting product:", err);
       alert("Delete failed. Check console for details.");
@@ -463,6 +548,7 @@ const ProductsAdmin: React.FC = () => {
       stock: "50",
       status: "active",
     });
+    setSizeVariants([]);
     setPreview(null);
     setExistingImageUrl(null);
     setEditingId(null);
@@ -1000,6 +1086,203 @@ const ProductsAdmin: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                {/* Size-Wise Pricing Variants (e.g., 500 ml / 750 ml / 1000 ml or 16 cm / 18 cm) */}
+                <div className="bg-white rounded-xl p-5 border border-indigo-100 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-gray-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Ruler className="w-4 h-4 text-indigo-600" />
+                      <div>
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-gray-800">
+                          Size-Wise Pricing Variants
+                        </h4>
+                        <p className="text-[11px] text-gray-500">
+                          Update prices for each size (e.g. 500 ml, 750 ml, 1000 ml, 16 cm, 18 cm). Storefront updates the main price on size selection.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSizeVariants((prev) => [
+                          ...prev,
+                          {
+                            label: "",
+                            measurement: "",
+                            capacityLtr: "",
+                            strikePrice: form.actual_price || "",
+                            actualPrice: form.price || "",
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Size
+                    </button>
+                  </div>
+
+                  {sizeVariants.length === 0 ? (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                      <span className="text-xs text-slate-600">
+                        No size variants added yet. Click <strong>Add Size</strong> or pre-fill common presets:
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSizeVariants([
+                              { label: "500 ml", measurement: "", capacityLtr: "500 ml", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                              { label: "750 ml", measurement: "", capacityLtr: "750 ml", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                              { label: "1 L (1000 ml)", measurement: "", capacityLtr: "1000 ml", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                            ])
+                          }
+                          className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-semibold transition-colors"
+                        >
+                          + Bottles (500ml / 750ml / 1L)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSizeVariants([
+                              { label: "16 cm", measurement: "16 cm", capacityLtr: "", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                              { label: "18 cm", measurement: "18 cm", capacityLtr: "", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                              { label: "20 cm", measurement: "20 cm", capacityLtr: "", strikePrice: form.actual_price || "", actualPrice: form.price || "" },
+                            ])
+                          }
+                          className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-semibold transition-colors"
+                        >
+                          + Planters / Cookware (16cm / 18cm / 20cm)
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {sizeVariants.map((sv, vIdx) => {
+                        const svStrike = parseFloat(sv.strikePrice) || 0;
+                        const svActual = parseFloat(sv.actualPrice) || 0;
+                        const svFinal = hasFormCategoryDiscount
+                          ? Math.round((svActual - svActual * (formCategoryDiscountPct / 100)) * 100) / 100
+                          : svActual;
+                        const svInvalid = svStrike > 0 && svActual > svStrike;
+                        return (
+                          <div
+                            key={vIdx}
+                            className={`grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end p-3 rounded-xl border ${
+                              svInvalid ? "border-rose-300 bg-rose-50/40" : "border-gray-200 bg-gray-50/60"
+                            }`}
+                          >
+                            <div className="md:col-span-3">
+                              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">
+                                Size Label *
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g., 500 ml or 16 cm"
+                                value={sv.label}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSizeVariants((prev) =>
+                                    prev.map((item, i) => (i === vIdx ? { ...item, label: val } : item))
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                              />
+                            </div>
+
+                            <div className="md:col-span-3">
+                              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">
+                                Dimensions / Capacity (Optional)
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g., 35 × 17 cm or 500 ml"
+                                value={sv.measurement || sv.capacityLtr}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const isMl = /\b\d+(?:\.\d+)?\s*(?:ml|l|ltr)\b/i.test(val) && !/[×x]/i.test(val);
+                                  setSizeVariants((prev) =>
+                                    prev.map((item, i) =>
+                                      i === vIdx
+                                        ? {
+                                            ...item,
+                                            measurement: isMl ? "" : val,
+                                            capacityLtr: isMl ? val : "",
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                              />
+                            </div>
+
+                            <div className="md:col-span-2">
+                              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">
+                                Strike Price (₹)
+                              </label>
+                              <input
+                                type="number"
+                                placeholder="e.g., 955"
+                                value={sv.strikePrice}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSizeVariants((prev) =>
+                                    prev.map((item, i) => (i === vIdx ? { ...item, strikePrice: val } : item))
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                              />
+                            </div>
+
+                            <div className="md:col-span-2">
+                              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">
+                                Actual Price (₹) *
+                              </label>
+                              <input
+                                type="number"
+                                placeholder="e.g., 647"
+                                value={sv.actualPrice}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSizeVariants((prev) =>
+                                    prev.map((item, i) => (i === vIdx ? { ...item, actualPrice: val } : item))
+                                  );
+                                }}
+                                className={`w-full px-3 py-2 text-xs font-bold border rounded-lg bg-white focus:ring-2 outline-none ${
+                                  svInvalid
+                                    ? "border-rose-500 text-rose-800 focus:ring-rose-500"
+                                    : "border-gray-300 text-gray-900 focus:ring-indigo-500"
+                                }`}
+                              />
+                            </div>
+
+                            <div className="md:col-span-1 text-right">
+                              <span className="block text-[10px] uppercase text-gray-400 font-bold">
+                                Final
+                              </span>
+                              <span className="text-xs font-extrabold text-emerald-700">
+                                {svActual > 0 ? `₹${svFinal.toLocaleString("en-IN")}` : "—"}
+                              </span>
+                            </div>
+
+                            <div className="md:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSizeVariants((prev) => prev.filter((_, i) => i !== vIdx))
+                                }
+                                title="Remove size variant"
+                                className="p-2 text-rose-600 hover:bg-rose-100 rounded-lg transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Product Image Upload */}
@@ -1132,6 +1415,18 @@ const ProductsAdmin: React.FC = () => {
                               <p className="text-xs text-gray-400 truncate">
                                 {p.subCategory}
                               </p>
+                              {p.sizeVariants && p.sizeVariants.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {p.sizeVariants.slice(0, 4).map((sv, sIdx) => (
+                                    <span
+                                      key={sIdx}
+                                      className="inline-block text-[10px] px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-100 rounded font-medium"
+                                    >
+                                      {sv.label}: ₹{Number(sv.actualPrice).toLocaleString("en-IN")}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>

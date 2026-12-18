@@ -511,7 +511,12 @@ app.get(["/api/products", "/products", "/api/api/products"], async (req, res) =>
             discount_percentage: pricing.categoryDiscountPercentage,
             discount_amount: pricing.categoryDiscountAmount,
             stock: item.stock !== undefined ? item.stock : 50,
-            status: item.status || (item.stock !== undefined && item.stock <= 0 ? "out_of_stock" : "active")
+            status: item.status || (item.stock !== undefined && item.stock <= 0 ? "out_of_stock" : "active"),
+            sizeVariants: Array.isArray(item.sizeVariants)
+              ? item.sizeVariants
+              : Array.isArray(item.size_variants)
+              ? item.size_variants
+              : undefined
           };
         });
 
@@ -1823,7 +1828,12 @@ app.get("/api/storage/upload/products", async (req, res) => {
             status: item.status || (item.stock !== undefined && item.stock <= 0 ? "out_of_stock" : "active"),
             image: imageUrl,
             category: categoryName,
-            subCategory: subName
+            subCategory: subName,
+            sizeVariants: Array.isArray(item.sizeVariants)
+              ? item.sizeVariants
+              : Array.isArray(item.size_variants)
+              ? item.size_variants
+              : undefined
           };
         });
 
@@ -1847,6 +1857,40 @@ app.get("/api/storage/upload/products", async (req, res) => {
     res.status(500).json({ error: "Failed to load products" });
   }
 });
+
+const parseSizeVariantsInput = (raw) => {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  let arr = raw;
+  if (typeof raw === "string") {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(arr)) return undefined;
+  return arr
+    .map((sv) => {
+      if (!sv || typeof sv !== "object") return null;
+      const label = String(sv.label || "").trim();
+      const actualPrice = Number(sv.actualPrice ?? sv.price ?? 0);
+      const strikePrice = Number(sv.strikePrice ?? sv.mrp ?? actualPrice);
+      if (!label || actualPrice <= 0) return null;
+      const cleaned = {
+        label,
+        strikePrice: strikePrice > 0 ? Math.round(strikePrice) : Math.round(actualPrice),
+        actualPrice: Math.round(actualPrice),
+      };
+      if (sv.measurement && String(sv.measurement).trim()) {
+        cleaned.measurement = String(sv.measurement).trim();
+      }
+      if (sv.capacityLtr && String(sv.capacityLtr).trim()) {
+        cleaned.capacityLtr = String(sv.capacityLtr).trim();
+      }
+      return cleaned;
+    })
+    .filter(Boolean);
+};
 
 // Admin: Add new product or interior work (Multer upload)
 app.post("/api/storage/upload", productUpload.single("image"), async (req, res) => {
@@ -1894,14 +1938,25 @@ app.post("/api/storage/upload", productUpload.single("image"), async (req, res) 
     }
 
     // Default product saving
-    const { category_name, subcategory_name, title, price, actual_price, description, stock, product_discount, status } = req.body;
+    const { category_name, subcategory_name, title, price, actual_price, description, stock, product_discount, status, size_variants, sizeVariants } = req.body;
     const parsedPrice = parseInt(price) || 0;
     const parsedActualPrice = parseInt(actual_price) || 0;
+    const parsedSizeVariants = parseSizeVariantsInput(size_variants ?? sizeVariants);
 
     if (parsedActualPrice > 0 && parsedPrice > parsedActualPrice) {
       return res.status(400).json({
         error: `Actual selling price (₹${parsedPrice}) cannot be higher than Strike Price / MRP (₹${parsedActualPrice}).`
       });
+    }
+    if (parsedSizeVariants) {
+      const invalidVariant = parsedSizeVariants.find(
+        (sv) => sv.strikePrice > 0 && sv.actualPrice > sv.strikePrice
+      );
+      if (invalidVariant) {
+        return res.status(400).json({
+          error: `Size "${invalidVariant.label}": Actual price (₹${invalidVariant.actualPrice}) cannot exceed Strike Price (₹${invalidVariant.strikePrice}).`
+        });
+      }
     }
 
     const imagePath = req.file ? `/products/${req.file.filename}` : "/products/placeholder.jpg";
@@ -1945,7 +2000,8 @@ app.post("/api/storage/upload", productUpload.single("image"), async (req, res) 
       description: description || "",
       image: imagePath,
       stock: calculatedStock,
-      status: status || (calculatedStock <= 0 ? "out_of_stock" : "active")
+      status: status || (calculatedStock <= 0 ? "out_of_stock" : "active"),
+      ...(parsedSizeVariants && parsedSizeVariants.length > 0 ? { sizeVariants: parsedSizeVariants } : {})
     };
 
     subcategory[itemKey].push(newProduct);
@@ -2066,15 +2122,26 @@ app.patch("/api/storage/upload/products/status", express.json(), async (req, res
 // Admin: Update product
 app.put("/api/storage/upload/products", productUpload.single("image"), async (req, res) => {
   try {
-    const { id, title, price, actual_price, description, category_name, subcategory_name, stock, product_discount, status } = req.body;
+    const { id, title, price, actual_price, description, category_name, subcategory_name, stock, product_discount, status, size_variants, sizeVariants } = req.body;
 
     const parsedPrice = price !== undefined ? parseInt(price) : null;
     const parsedActualPrice = actual_price !== undefined ? parseInt(actual_price) : null;
+    const parsedSizeVariants = parseSizeVariantsInput(size_variants ?? sizeVariants);
 
     if (parsedPrice !== null && parsedActualPrice !== null && parsedActualPrice > 0 && parsedPrice > parsedActualPrice) {
       return res.status(400).json({
         error: `Actual selling price (₹${parsedPrice}) cannot be higher than Strike Price / MRP (₹${parsedActualPrice}).`
       });
+    }
+    if (parsedSizeVariants) {
+      const invalidVariant = parsedSizeVariants.find(
+        (sv) => sv.strikePrice > 0 && sv.actualPrice > sv.strikePrice
+      );
+      if (invalidVariant) {
+        return res.status(400).json({
+          error: `Size "${invalidVariant.label}": Actual price (₹${invalidVariant.actualPrice}) cannot exceed Strike Price (₹${invalidVariant.strikePrice}).`
+        });
+      }
     }
 
     const imagePath = req.file ? `/products/${req.file.filename}` : null;
@@ -2103,7 +2170,8 @@ app.put("/api/storage/upload/products", productUpload.single("image"), async (re
               description: description !== undefined ? description : items[idx].description,
               image: imagePath || items[idx].image,
               stock: calculatedStock,
-              status: status !== undefined ? status : (items[idx].status || (calculatedStock <= 0 ? "out_of_stock" : "active"))
+              status: status !== undefined ? status : (items[idx].status || (calculatedStock <= 0 ? "out_of_stock" : "active")),
+              ...(parsedSizeVariants !== undefined ? { sizeVariants: parsedSizeVariants } : {})
             };
             targetItem = items[idx];
             updated = true;
@@ -2137,7 +2205,8 @@ app.put("/api/storage/upload/products", productUpload.single("image"), async (re
               description: description !== undefined ? description : items[idx].description,
               image: imagePath || items[idx].image,
               stock: calculatedStock,
-              status: status !== undefined ? status : (items[idx].status || (calculatedStock <= 0 ? "out_of_stock" : "active"))
+              status: status !== undefined ? status : (items[idx].status || (calculatedStock <= 0 ? "out_of_stock" : "active")),
+              ...(parsedSizeVariants !== undefined ? { sizeVariants: parsedSizeVariants } : {})
             };
             targetItem = items[idx];
             updated = true;
@@ -2159,7 +2228,16 @@ app.put("/api/storage/upload/products", productUpload.single("image"), async (re
       if (db && targetItem) {
         await db.collection("products").updateOne(
           { $or: [{ id: id }, { prod_id: id }, { name: id }] },
-          { $set: { status: targetItem.status, stock: targetItem.stock, title: targetItem.title, price: targetItem.price, actPrice: targetItem["act-price"] } }
+          {
+            $set: {
+              status: targetItem.status,
+              stock: targetItem.stock,
+              title: targetItem.title,
+              price: targetItem.price,
+              actPrice: targetItem["act-price"],
+              ...(parsedSizeVariants !== undefined ? { sizeVariants: targetItem.sizeVariants } : {})
+            }
+          }
         );
       }
     } catch (e) {
@@ -3414,6 +3492,11 @@ const getFlattenedProducts = () => {
           image: imageUrl,
           category: categoryName,
           subCategory: subName,
+          sizeVariants: Array.isArray(item.sizeVariants)
+            ? item.sizeVariants
+            : Array.isArray(item.size_variants)
+            ? item.size_variants
+            : undefined,
           rating: item.rating || parseFloat((4.0 + (idx % 11) * 0.1).toFixed(1)),
           reviewsCount: item.reviewsCount || 10 + (idx % 20) * 5,
           matchPercent: item.matchPercent || 80 + (idx % 15),

@@ -45,6 +45,7 @@ import {
   getProductColorOptions,
   getProductSizeOptions,
   getProductSpecifications,
+  resolveVariantPricing,
   type ProductSizeOption,
 } from "../utils/productSpecs";
 import ProductCard from "../components/ProductCard";
@@ -437,20 +438,20 @@ const ProductDetail: React.FC = () => {
       toast("This product is coming soon!");
       return;
     }
-    const catDisc = Number(product.categoryDiscountPercentage || product.discountPercentage || 0);
-    const actP = Number(product.actualPrice !== undefined ? product.actualPrice : (product.price || 0)) || 0;
-    const discP = Number(product.discountedPrice !== undefined ? product.discountedPrice : (catDisc > 0 ? Math.round((actP - (actP * (catDisc / 100))) * 100) / 100 : actP));
-    const effectivePrice = Number(product.finalPrice !== undefined ? product.finalPrice : (catDisc > 0 ? discP : actP));
+    const activePricing = resolveVariantPricing(product, activeSizeOption);
+    const formattedSize = activeSizeOption
+      ? activeSizeOption.measurement
+        ? `${activeSizeOption.label} (${activeSizeOption.measurement})`
+        : activeSizeOption.label
+      : undefined;
 
     addToCart({
       id: product.id || product._id,
       name: product.title || product.name,
-      price: effectivePrice, // Customer pays actualPrice (₹2,500)
+      price: activePricing.finalPrice,
       image: product.image || product.images?.[0],
       quantity: quantity,
-      selectedSize: activeSizeOption
-        ? `${activeSizeOption.label} (${activeSizeOption.measurement})`
-        : undefined,
+      selectedSize: formattedSize,
       isReturnGift: state?.isReturnGift,
       minQty: state?.isReturnGift ? 50 : 1,
       stock: product.stock
@@ -477,22 +478,27 @@ const ProductDetail: React.FC = () => {
       email: user?.email || '',
       address: user?.addresses?.[0]?.address || ''
     };
+    const activePricing = resolveVariantPricing(product, activeSizeOption);
+    const formattedSize = activeSizeOption
+      ? activeSizeOption.measurement
+        ? `${activeSizeOption.label} (${activeSizeOption.measurement})`
+        : activeSizeOption.label
+      : undefined;
+
     const msg = generateSingleProductWhatsAppMessage(orderId, customerInfo, {
       product: {
         id: product.id,
         title: product.title || product.name,
         name: product.name || product.title,
-        price: product.price,
+        price: activePricing.finalPrice,
         image: product.image,
         category: product.category,
         subCategory: product.subCategory
       },
       quantity: quantity,
-      unitPrice: product.price,
-      selectedSize: activeSizeOption
-        ? `${activeSizeOption.label} (${activeSizeOption.measurement})`
-        : undefined,
-      selectedColor: undefined
+      unitPrice: activePricing.finalPrice,
+      selectedSize: formattedSize,
+      selectedColor: activeColorOption?.label
     });
     openWhatsAppOrderUrl(msg);
   };
@@ -540,7 +546,7 @@ const ProductDetail: React.FC = () => {
   };
 
   const handleSelectSizeOption = (opt: ProductSizeOption, idx: number) => {
-    if (opt.siblingProductId && opt.siblingProductId !== mainProductId) {
+    if (!opt.fromAdminVariants && opt.siblingProductId && opt.siblingProductId !== mainProductId) {
       navigateToSiblingProduct(opt.siblingProductId);
       return;
     }
@@ -607,50 +613,12 @@ const ProductDetail: React.FC = () => {
     );
   }
 
-  // Controlled Pricing Architecture: Strike Price (MRP), Actual Price (Base), Discounted Price (Final Customer Price)
-  const actualPrice = Number(
-    product.actualPrice !== undefined ? product.actualPrice :
-    product.price !== undefined ? product.price :
-    product.sellingPrice || 0
-  ) || 0;
-
-  // Strike Price: Reference price displayed with strikethrough (e.g. ₹2,150)
-  const strikePrice = Number(
-    product.strikePrice !== undefined ? product.strikePrice :
-    (product as any)["act-price"] !== undefined ? (product as any)["act-price"] :
-    actualPrice
-  ) || actualPrice;
-
-  // Category promotional discount % (e.g. 99%)
-  const categoryDiscount = Number(
-    product.categoryDiscountPercentage !== undefined ? product.categoryDiscountPercentage :
-    product.discountPercentage || 0
-  );
-  const hasCategoryDiscount = categoryDiscount > 0;
-
-  // Category Discount Amount calculated based on STRIKE PRICE: e.g. ₹2,150 × 99% = ₹2,129
-  const categoryDiscountAmount = strikePrice > 0 && hasCategoryDiscount
-    ? Math.round(strikePrice * (categoryDiscount / 100))
-    : 0;
-
-  // Discounted Price calculated dynamically from ACTUAL PRICE: e.g. ₹1,650 - (₹1,650 × 99 / 100) = ₹16.50
-  const discountedPrice = Number(
-    product.discountedPrice !== undefined ? product.discountedPrice :
-    (hasCategoryDiscount ? Math.round((actualPrice - (actualPrice * (categoryDiscount / 100))) * 100) / 100 : actualPrice)
-  );
-
-  // Final Customer Price: discountedPrice when category discount ON, actualPrice when OFF
-  const finalPrice = Number(
-    product.finalPrice !== undefined ? product.finalPrice :
-    (hasCategoryDiscount ? discountedPrice : actualPrice)
-  );
-
-  // Current Difference between Strike Price and Customer Price
-  const currentDifference = Math.max(0, strikePrice - finalPrice);
-
-  const displayDiscountBadge = categoryDiscount > 0
-    ? `${categoryDiscount}% OFF`
-    : (strikePrice > actualPrice ? `${Math.round(((strikePrice - actualPrice) / strikePrice) * 100)}% OFF` : null);
+  // Controlled Pricing Architecture resolved dynamically for the selected size variant
+  const {
+    strikePrice,
+    finalPrice,
+    displayDiscountBadge,
+  } = resolveVariantPricing(product, activeSizeOption);
 
   const renderColorVariantSelector = (wrapperClassName = "") => {
     if (colorOptions.length <= 1) return null;
@@ -866,11 +834,17 @@ const ProductDetail: React.FC = () => {
                   <div className="flex flex-wrap gap-2">
                     {sizeOptions.map((opt, idx) => {
                       const isActive = idx === selectedSizeIndex;
+                      const optPricing = resolveVariantPricing(product, opt);
+                      const hasVariantPrice = Boolean(opt.mrp || opt.siblingPrice);
                       const subParts = [
                         opt.measurement,
                         opt.measurement ? opt.capacityLtr : "",
-                        !opt.measurement && opt.mrp ? `MRP ₹${opt.mrp.toLocaleString("en-IN")}` : "",
-                        opt.siblingPrice ? `₹${opt.siblingPrice.toLocaleString("en-IN")}` : "",
+                        hasVariantPrice && optPricing.finalPrice > 0
+                          ? `₹${optPricing.finalPrice.toLocaleString("en-IN")}`
+                          : "",
+                        !opt.measurement && opt.mrp
+                          ? `MRP ₹${opt.mrp.toLocaleString("en-IN")}`
+                          : "",
                       ].filter(Boolean);
                       return (
                         <button

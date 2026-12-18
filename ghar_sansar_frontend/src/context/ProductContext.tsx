@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useState, ReactNode } from
 import axios from "axios";
 import { getMiltonOfficialTitle } from "../utils/miltonPdfSpecs";
 import { fixImageUrl } from "../utils/imageUrl";
+import type { ProductSizeVariant } from "../utils/productSpecs";
 
 export interface Product {
   id: string;
@@ -27,6 +28,7 @@ export interface Product {
   subCategory: string;
   stock?: number;
   status?: "active" | "out_of_stock" | "coming_soon";
+  sizeVariants?: ProductSizeVariant[];
 }
 
 interface ProductContextType {
@@ -152,7 +154,12 @@ export const ProductProvider: React.FC<{ children: ReactNode }> = ({ children })
               category: category.name || category.category || "General",
               subCategory: sub.name,
               stock: img.stock !== undefined ? img.stock : 50,
-              status: img.status || (img.stock !== undefined && Number(img.stock) <= 0 ? "out_of_stock" : "active")
+              status: img.status || (img.stock !== undefined && Number(img.stock) <= 0 ? "out_of_stock" : "active"),
+              sizeVariants: Array.isArray(img.sizeVariants)
+                ? img.sizeVariants
+                : Array.isArray(img.size_variants)
+                ? img.size_variants
+                : undefined,
             });
           });
         });

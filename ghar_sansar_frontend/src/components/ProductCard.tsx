@@ -7,6 +7,7 @@ import { useCart } from "../context/CartContext";
 import { useWishlist } from "../context/WishlistContext";
 import StudioImage from "./StudioImage";
 import toast from "react-hot-toast";
+import { getDefaultProductSizeOption, resolveVariantPricing } from "../utils/productSpecs";
 
 interface ProductCardProps {
   product: Product;
@@ -51,49 +52,17 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) => {
   );
   const quantityInCart = cartItem ? cartItem.quantity : 0;
 
-  // 1. Actual Selling Price (Product base selling price before category discount)
-  const actualPrice = Number(
-    product.actualPrice !== undefined ? product.actualPrice :
-    product.price !== undefined ? product.price :
-    product.sellingPrice || 0
-  ) || 0;
-
-  // 2. Strike/MRP Price (Reference price shown crossed out)
-  const strikePrice = Number(
-    product.strikePrice !== undefined ? product.strikePrice :
-    (product as any)["act-price"] !== undefined ? (product as any)["act-price"] :
-    (product as any)["actPrice"] !== undefined ? (product as any)["actPrice"] :
-    actualPrice
-  ) || actualPrice;
-
-  // 3. Category Promotional Discount %
-  const categoryDiscount = Number(
-    product.categoryDiscountPercentage !== undefined ? product.categoryDiscountPercentage :
-    product.discountPercentage || 0
-  );
-  const hasCategoryDiscount = categoryDiscount > 0;
-
-  // 4. Discounted Price / Final Customer Price (Dynamically calculated from Actual Price when category discount is ON)
-  const discountedPrice = Number(
-    product.discountedPrice !== undefined ? product.discountedPrice :
-    (hasCategoryDiscount ? Math.round((actualPrice - (actualPrice * (categoryDiscount / 100))) * 100) / 100 : actualPrice)
-  );
-
-  // 5. Final Customer Price: discountedPrice if discount ON, actualPrice if OFF
-  const finalPrice = Number(
-    product.finalPrice !== undefined ? product.finalPrice :
-    (hasCategoryDiscount ? discountedPrice : actualPrice)
-  );
-
-  const discountPct = categoryDiscount > 0
-    ? categoryDiscount
-    : (strikePrice > actualPrice ? Math.round(((strikePrice - actualPrice) / strikePrice) * 100) : 0);
+  // Controlled Pricing Architecture aligned with default selected size variant
+  const defaultSizeOption = getDefaultProductSizeOption(product);
+  const {
+    actualPrice,
+    strikePrice,
+    finalPrice,
+    displayDiscountBadge,
+  } = resolveVariantPricing(product, defaultSizeOption);
 
   const isOutOfStock = product.status === "out_of_stock" || (product.stock !== undefined && Number(product.stock) <= 0);
   const isComingSoon = product.status === "coming_soon";
-
-  // Single top-left discount badge (Never duplicated beside price)
-  const displayDiscountBadge = discountPct > 0 ? `${discountPct}% OFF` : null;
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.stopPropagation();

@@ -19,6 +19,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useProducts, Product } from "../context/ProductContext";
 import ProductCard from "../components/ProductCard";
 import { matchesProductSearch, getSpellingCorrection } from "../utils/searchEngine";
+import { getDefaultProductSizeOption, resolveVariantPricing } from "../utils/productSpecs";
+
+const getEffectiveProductPrice = (p: Product) =>
+  resolveVariantPricing(p, getDefaultProductSizeOption(p)).finalPrice;
 
 // Helper for query params
 function useQuery() {
@@ -480,7 +484,7 @@ const ProductsPage: React.FC = () => {
 
       // Price Range filter
       if (priceRangeFilter !== "All") {
-        const pPrice = Number(p.price) || 0;
+        const pPrice = getEffectiveProductPrice(p);
         if (priceRangeFilter === "under-1000" && pPrice >= 1000) return false;
         if (priceRangeFilter === "1000-2500" && (pPrice < 1000 || pPrice > 2500)) return false;
         if (priceRangeFilter === "2500-5000" && (pPrice < 2500 || pPrice > 5000)) return false;
@@ -493,15 +497,15 @@ const ProductsPage: React.FC = () => {
     // When search is active, sort by search relevance
     if (search) {
       if (sortOrder === "price-low") {
-        result.sort((a, b) => (a.price || 0) - (b.price || 0));
+        result.sort((a, b) => getEffectiveProductPrice(a) - getEffectiveProductPrice(b));
       } else if (sortOrder === "price-high") {
-        result.sort((a, b) => (b.price || 0) - (a.price || 0));
+        result.sort((a, b) => getEffectiveProductPrice(b) - getEffectiveProductPrice(a));
       } else {
         result.sort((a, b) => {
           const scoreA = matchesProductSearch(a, search, effectiveSearch).score;
           const scoreB = matchesProductSearch(b, search, effectiveSearch).score;
           if (scoreB !== scoreA) return scoreB - scoreA;
-          return (a.price || 0) - (b.price || 0);
+          return getEffectiveProductPrice(a) - getEffectiveProductPrice(b);
         });
       }
       return result;
@@ -509,16 +513,18 @@ const ProductsPage: React.FC = () => {
 
     // Sorting & Category Distribution
     if (sortOrder === "price-low") {
-      result.sort((a, b) => (a.price || 0) - (b.price || 0));
+      result.sort((a, b) => getEffectiveProductPrice(a) - getEffectiveProductPrice(b));
     } else if (sortOrder === "price-high") {
-      result.sort((a, b) => (b.price || 0) - (a.price || 0));
+      result.sort((a, b) => getEffectiveProductPrice(b) - getEffectiveProductPrice(a));
     } else if (categoryFilter === "All") {
       // Sort within each category first (best images and lowest prices first)
       result.sort((a, b) => {
-        const aScore = (a.image ? 10 : 0) + (a.price > 0 ? 5 : 0);
-        const bScore = (b.image ? 10 : 0) + (b.price > 0 ? 5 : 0);
+        const aPrice = getEffectiveProductPrice(a);
+        const bPrice = getEffectiveProductPrice(b);
+        const aScore = (a.image ? 10 : 0) + (aPrice > 0 ? 5 : 0);
+        const bScore = (b.image ? 10 : 0) + (bPrice > 0 ? 5 : 0);
         if (bScore !== aScore) return bScore - aScore;
-        return (a.price || 0) - (b.price || 0);
+        return aPrice - bPrice;
       });
 
       // Group products into category buckets matching availableCategories
